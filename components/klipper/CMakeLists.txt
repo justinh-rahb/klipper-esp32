@@ -8,6 +8,8 @@ set(SOURCES
     board/gpio.c
     board/internal.c
     board/timer.c
+    board/transport.c
+    board/transport_espidf.c
 
     # Klipper MCU core sources
     klipper/src/adccmds.c

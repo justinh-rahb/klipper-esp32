@@ -215,6 +215,7 @@ configuration, Fluidd/Mainsail-visible values, and fan G-code.
 ```sh
 sh tests/run_timer_math_test.sh
 sh tests/run_pwm_math_test.sh
+sh tests/run_transport_test.sh
 python3 -m py_compile \
     tools/probe_mcu.py tools/validate_build.py \
     tools/hw_test.py tools/latency_probe.py tools/reconnect_test.py \
