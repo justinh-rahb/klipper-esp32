@@ -10,6 +10,7 @@ set(SOURCES
     board/timer.c
     board/transport.c
     board/transport_espidf.c
+    board/transport_frame.c
 
     # Klipper MCU core sources
     klipper/src/adccmds.c
