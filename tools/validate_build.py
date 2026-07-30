@@ -150,7 +150,7 @@ def main() -> int:
             raise SystemExit(f"{args.profile} is missing query_espnow")
         status_response = (
             "espnow_status peer=%c tx=%u delivered=%u failed=%u rx=%u ack=%u "
-            "duplicates=%u errors=%u drops=%u rssi=%i"
+            "data=%u duplicates=%u errors=%u drops=%u rssi=%i"
         )
         if status_response not in responses:
             raise SystemExit(f"{args.profile} is missing espnow_status")
@@ -164,6 +164,21 @@ def main() -> int:
             raise SystemExit(
                 f"{args.profile}: expected ESPNOW_CHANNEL=1, "
                 f"got {config.get('ESPNOW_CHANNEL')!r}"
+            )
+        ping_commands = {"espnow_ping token=%u", "query_espnow_ping"}
+        if args.profile == "espnow-coordinator":
+            missing_ping = sorted(ping_commands - commands)
+            if missing_ping:
+                raise SystemExit(
+                    f"{args.profile} is missing commands: {missing_ping}"
+                )
+            if "espnow_ping_status token=%u received=%c" not in responses:
+                raise SystemExit(
+                    f"{args.profile} is missing espnow_ping_status"
+                )
+        elif ping_commands & commands:
+            raise SystemExit(
+                f"{args.profile} unexpectedly contains coordinator ping commands"
             )
 
     print(
