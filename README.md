@@ -106,6 +106,10 @@ source ~/esp/esp-idf/export.sh
 ./build.sh dev esp32s3
 ./build.sh bentobox
 ./build.sh panda
+./build.sh espnow-coordinator esp32s3
+./build.sh espnow-node esp32c3
+./build.sh espnow-bridge esp32s3
+./build.sh espnow-remote esp32c3
 ```
 
 Omitting the target keeps the existing ESP32-C3 default. Only the generic
@@ -125,6 +129,96 @@ Artifacts include:
 
 The dictionary is embedded in the MCU image and transferred during Klipper's
 identify handshake; it does not need to be copied to the host.
+
+### Experimental ESP-NOW transport
+
+The `espnow-coordinator` and `espnow-node` profiles run framed discovery,
+heartbeats, bounded DATA retransmission, protocol acknowledgements, and an
+end-to-end payload echo alongside their normal USB Klipper consoles. They are a
+link-layer diagnostic pair.
+
+The `espnow-bridge` and `espnow-remote` profiles use the same reliable link as
+a bidirectional byte stream. The S3 is a transparent USB coordinator; the C3
+runs the Klipper console and scheduler directly over ESP-NOW:
+
+```text
+Klipper host <-> S3 native USB <-> reliable ESP-NOW <-> C3 Klipper MCU
+```
+
+Build and flash both images, then point the normal MCU probe at the S3's USB
+device. The response dictionary and queries come from the C3; its USB device is
+used only for flashing.
+
+```sh
+./build.sh espnow-bridge esp32s3
+./build.sh espnow-remote esp32c3
+idf.py -B build-esp32s3-espnow-bridge -p /dev/cu.usbmodemS3 flash
+idf.py -B build-esp32c3-espnow-remote -p /dev/cu.usbmodemC3 flash
+python3 tools/probe_mcu.py /dev/cu.usbmodemS3
+```
+
+To blink the tested C3 node's GPIO8 NeoPixel three times through the S3
+coordinator:
+
+```sh
+python3 tools/probe_mcu.py /dev/cu.usbmodemS3 \
+    --neopixel-pin 8 --neopixel-blinks 3
+```
+
+Or run a red → yellow → green → cyan → blue → magenta → off color wipe:
+
+```sh
+python3 tools/probe_mcu.py /dev/cu.usbmodemS3 \
+    --neopixel-pin 8 --neopixel-color-wipes 2
+```
+
+This first stream implementation uses one reliable DATA frame in flight per
+direction, sequence acknowledgements, duplicate suppression, a 100 ms ACK
+deadline, and three bounded retransmissions. It is intended for protocol
+bring-up, not motion or heater control.
+
+#### Link-layer diagnostic pair
+
+Build and flash the S3 coordinator and C3 node, leave both powered, then query
+them through their USB devices:
+
+```sh
+./build.sh espnow-coordinator esp32s3
+./build.sh espnow-node esp32c3
+idf.py -B build-esp32s3-espnow-coordinator -p /dev/cu.usbmodemS3 flash
+idf.py -B build-esp32c3-espnow-node -p /dev/cu.usbmodemC3 flash
+python3 tools/espnow_probe.py \
+    /dev/cu.usbmodemS3 /dev/cu.usbmodemC3
+```
+
+The probe exits successfully only after both boards report peer discovery,
+received frames, and protocol-level acknowledgements, and the C3 has echoed an
+exact 32-bit token back to the S3. It then sends a frame to an unassigned
+logical destination and requires the configured three retransmissions and one
+terminal timeout. The report also includes link-layer delivery failures,
+decode errors, duplicates, queue drops, unmatched acknowledgements, and the
+most recent RSSI.
+
+On native USB Serial/JTAG boards that return to the ROM downloader when the
+flashing process closes its serial device, start each flashed image without
+another hardware strap reset by RAM-booting its second-stage bootloader:
+
+```sh
+python3 -m esptool --chip esp32s3 --after no_reset \
+    -p /dev/cu.usbmodemS3 load_ram \
+    build-esp32s3-espnow-coordinator/bootloader/bootloader.bin
+python3 -m esptool --chip esp32c3 --after no_reset \
+    -p /dev/cu.usbmodemC3 load_ram \
+    build-esp32c3-espnow-node/bootloader/bootloader.bin
+```
+
+For the stream profiles, substitute the corresponding bridge and remote build
+directories in the commands above, RAM-boot the C3 first and S3 second, and
+open only the S3 with `probe_mcu.py`.
+
+Run the probe immediately afterward. Some native USB implementations reset
+when the first host session closes, so avoid a separate wired probe between
+the RAM boot and the ESP-NOW probe.
 
 ## Flash and probe a development board
 
@@ -215,6 +309,8 @@ configuration, Fluidd/Mainsail-visible values, and fan G-code.
 ```sh
 sh tests/run_timer_math_test.sh
 sh tests/run_pwm_math_test.sh
+sh tests/run_transport_test.sh
+sh tests/run_transport_frame_test.sh
 python3 -m py_compile \
     tools/probe_mcu.py tools/validate_build.py \
     tools/hw_test.py tools/latency_probe.py tools/reconnect_test.py \

@@ -60,7 +60,18 @@ def main() -> int:
         type=Path,
         default=Path("build-esp32c3-dev/esp-idf/klipper/klipper.dict"),
     )
-    parser.add_argument("--profile", choices=("dev", "panda", "bentobox"))
+    parser.add_argument(
+        "--profile",
+        choices=(
+            "dev",
+            "panda",
+            "bentobox",
+            "espnow-coordinator",
+            "espnow-node",
+            "espnow-bridge",
+            "espnow-remote",
+        ),
+    )
     parser.add_argument(
         "--target", choices=("esp32", "esp32c3", "esp32s3"), default="esp32c3"
     )
@@ -107,16 +118,24 @@ def main() -> int:
     lockout = "Panda heater safety interlocks not armed"
     if args.profile == "panda" and lockout not in static_strings:
         raise SystemExit("panda profile is missing the heater safety lockout")
-    if args.profile in ("dev", "bentobox") and lockout in static_strings:
+    if args.profile != "panda" and lockout in static_strings:
         raise SystemExit(
             f"{args.profile} profile unexpectedly contains Panda hardware code"
         )
-    if args.profile == "dev" and args.target != "esp32":
+    expects_neopixel = (
+        args.profile == "dev" and args.target != "esp32"
+    ) or args.profile == "espnow-remote"
+    if expects_neopixel:
         missing_neopixel = sorted(DEV_NEOPIXEL_COMMANDS - commands)
         if missing_neopixel:
-            raise SystemExit(f"dev profile is missing NeoPixel commands: {missing_neopixel}")
+            raise SystemExit(
+                f"{args.profile} profile is missing NeoPixel commands: "
+                f"{missing_neopixel}"
+            )
         if "neopixel_result oid=%c success=%c" not in responses:
-            raise SystemExit("dev profile is missing the NeoPixel response")
+            raise SystemExit(
+                f"{args.profile} profile is missing the NeoPixel response"
+            )
     if args.target == "esp32" and DEV_NEOPIXEL_COMMANDS & commands:
         raise SystemExit("original ESP32 target unexpectedly contains NeoPixel commands")
     if args.profile == "panda" and DEV_NEOPIXEL_COMMANDS & commands:
@@ -136,6 +155,84 @@ def main() -> int:
         i2c_buses = dictionary.get("enumerations", {}).get("i2c_bus", {})
         if i2c_buses.get("i2c0") != 0:
             raise SystemExit("bentobox profile is missing hardware I2C bus i2c0")
+    espnow_profiles = (
+        "espnow-coordinator",
+        "espnow-node",
+        "espnow-bridge",
+        "espnow-remote",
+    )
+    if args.profile in espnow_profiles:
+        if "query_espnow" not in commands:
+            raise SystemExit(f"{args.profile} is missing query_espnow")
+        status_response = (
+            "espnow_status peer=%c tx=%u delivered=%u failed=%u rx=%u ack=%u "
+            "data=%u duplicates=%u errors=%u drops=%u rssi=%i"
+        )
+        if status_response not in responses:
+            raise SystemExit(f"{args.profile} is missing espnow_status")
+        expected_role = (
+            1
+            if args.profile in ("espnow-coordinator", "espnow-bridge")
+            else 2
+        )
+        if config.get("ESPNOW_ROLE") != expected_role:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_ROLE={expected_role}, "
+                f"got {config.get('ESPNOW_ROLE')!r}"
+            )
+        if config.get("ESPNOW_CHANNEL") != 1:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_CHANNEL=1, "
+                f"got {config.get('ESPNOW_CHANNEL')!r}"
+            )
+        if config.get("ESPNOW_ACK_TIMEOUT_MS") != 100:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_ACK_TIMEOUT_MS=100, "
+                f"got {config.get('ESPNOW_ACK_TIMEOUT_MS')!r}"
+            )
+        if config.get("ESPNOW_MAX_RETRIES") != 3:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_MAX_RETRIES=3, "
+                f"got {config.get('ESPNOW_MAX_RETRIES')!r}"
+            )
+        if "query_espnow_reliability" not in commands:
+            raise SystemExit(
+                f"{args.profile} is missing query_espnow_reliability"
+            )
+        reliability_response = (
+            "espnow_reliability retries=%u timeouts=%u busy=%u unmatched=%u"
+        )
+        if reliability_response not in responses:
+            raise SystemExit(
+                f"{args.profile} is missing espnow_reliability"
+            )
+        ping_commands = {
+            "espnow_ping token=%u",
+            "espnow_timeout_probe token=%u",
+            "query_espnow_ping",
+        }
+        if args.profile in ("espnow-coordinator", "espnow-bridge"):
+            missing_ping = sorted(ping_commands - commands)
+            if missing_ping:
+                raise SystemExit(
+                    f"{args.profile} is missing commands: {missing_ping}"
+                )
+            if "espnow_ping_status token=%u received=%c" not in responses:
+                raise SystemExit(
+                    f"{args.profile} is missing espnow_ping_status"
+                )
+        elif ping_commands & commands:
+            raise SystemExit(
+                f"{args.profile} unexpectedly contains coordinator ping commands"
+            )
+        expected_stream = (
+            1 if args.profile in ("espnow-bridge", "espnow-remote") else 0
+        )
+        if config.get("ESPNOW_STREAM") != expected_stream:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_STREAM={expected_stream}, "
+                f"got {config.get('ESPNOW_STREAM')!r}"
+            )
 
     print(
         f"validated {args.dictionary}: "

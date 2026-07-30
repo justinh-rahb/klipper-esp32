@@ -113,8 +113,9 @@
 // Validate the project-owned console selection without aliasing ESP-IDF's
 // CONFIG_CONSOLE_UART symbol (which caused pervasive macro redefinitions).
 #if !defined(CONFIG_KLIPPER_CONSOLE_UART) && \
-    !defined(CONFIG_KLIPPER_CONSOLE_USB_CDC)
-#error "No console type configured. Enable either UART or USB CDC console in menuconfig."
+    !defined(CONFIG_KLIPPER_CONSOLE_USB_CDC) && \
+    !defined(CONFIG_KLIPPER_CONSOLE_ESPNOW)
+#error "No Klipper console transport configured."
 #endif
 
 #if defined(CONFIG_KLIPPER_CONSOLE_USB_CDC) && \

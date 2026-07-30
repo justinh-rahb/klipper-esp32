@@ -9,6 +9,9 @@
 
 #include "internal.h"  // console_setup
 #include "sched.h"     // sched_main
+#ifdef CONFIG_KLIPPER_ESPNOW_USB_BRIDGE
+#include "espnow_bridge.h"
+#endif
 #ifdef CONFIG_PANDA_BREATH_HARDWARE
 #include "safety.h"    // panda_safety_early_init
 #endif
@@ -27,6 +30,9 @@ static void main_task(void *pvparameters)
     // its hardware-pulldown boot state. irq_wait() feeds this watchdog.
     ESP_ERROR_CHECK(esp_task_wdt_add(NULL));
 
+#ifdef CONFIG_KLIPPER_ESPNOW_USB_BRIDGE
+    espnow_bridge_main();
+#else
 #if defined(CONFIG_PANDA_BREATH_HARDWARE) && \
     defined(CONFIG_PANDA_BREATH_LEGACY_FAN)
     // Start the profile's internal TRIAC fan control before the scheduler.
@@ -36,6 +42,7 @@ static void main_task(void *pvparameters)
     console_setup(NULL);
 
     sched_main();
+#endif
 
     vTaskDelete(NULL);
 }

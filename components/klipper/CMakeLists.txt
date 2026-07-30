@@ -8,6 +8,9 @@ set(SOURCES
     board/gpio.c
     board/internal.c
     board/timer.c
+    board/transport.c
+    board/transport_espidf.c
+    board/transport_frame.c
 
     # Klipper MCU core sources
     klipper/src/adccmds.c
@@ -40,6 +43,14 @@ endif()
 
 if(CONFIG_KLIPPER_RMT_NEOPIXEL)
     list(APPEND SOURCES board/neopixel_rmt.c)
+endif()
+
+if(CONFIG_KLIPPER_ESPNOW_LINK)
+    list(APPEND SOURCES board/espnow_link.c)
+endif()
+
+if(CONFIG_KLIPPER_ESPNOW_USB_BRIDGE)
+    list(APPEND SOURCES board/espnow_bridge.c)
 endif()
 
 if(CONFIG_BENTOBOX_SUPERMINI_HARDWARE)
@@ -84,8 +95,11 @@ list(APPEND SOURCES ${CTR_FILE})
 idf_component_register(
     SRCS ${SOURCES}
     INCLUDE_DIRS ${KLIPPER_INCLUDE_DIRS}
-    # driver provides UART and native USB Serial/JTAG transports.
+    # ESP-IDF resolves component requirements before profile Kconfig values,
+    # so the optional ESP-NOW source's dependencies must be declared here.
+    # Unreferenced component code is still omitted from non-ESP-NOW images.
     REQUIRES driver esp_adc esp_driver_rmt esp_vfs_console esp_timer esp_system
+             esp_wifi esp_event esp_netif nvs_flash
 )
 
 add_custom_command(

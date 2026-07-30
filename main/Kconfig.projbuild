@@ -1459,6 +1459,12 @@ menu "Klipper Firmware Configuration"
             help
                 Use USB CDC (Virtual COM port) for console communication
                 Only available on ESP32 variants with USB support
+
+        config KLIPPER_CONSOLE_ESPNOW
+            bool "ESP-NOW Console"
+            depends on KLIPPER_ESPNOW_LINK && KLIPPER_ESPNOW_STREAM
+            help
+                Carry the Klipper byte stream over the reliable ESP-NOW link
     endchoice
     
     # UART Console Configuration
@@ -1528,5 +1534,72 @@ menu "Klipper Firmware Configuration"
         default 4096
         help
             Size of console receive buffer for command processing
+
+    menu "Experimental ESP-NOW Link"
+
+        config KLIPPER_ESPNOW_LINK
+            bool "Enable ESP-NOW link experiment"
+            depends on SOC_WIFI_SUPPORTED
+            default n
+            help
+                Run the framed ESP-NOW discovery, heartbeat, and reliable DATA
+                experiment alongside the normal USB or UART Klipper console.
+                This does not carry Klipper commands yet.
+
+        choice KLIPPER_ESPNOW_ROLE
+            prompt "ESP-NOW role"
+            depends on KLIPPER_ESPNOW_LINK
+            default KLIPPER_ESPNOW_ROLE_NODE
+
+            config KLIPPER_ESPNOW_ROLE_COORDINATOR
+                bool "Coordinator"
+
+            config KLIPPER_ESPNOW_ROLE_NODE
+                bool "Node"
+        endchoice
+
+        config KLIPPER_ESPNOW_CHANNEL
+            int "Wi-Fi channel"
+            depends on KLIPPER_ESPNOW_LINK
+            range 1 14
+            default 1
+
+        config KLIPPER_ESPNOW_HEARTBEAT_MS
+            int "Heartbeat interval (milliseconds)"
+            depends on KLIPPER_ESPNOW_LINK
+            range 100 10000
+            default 1000
+
+        config KLIPPER_ESPNOW_ACK_TIMEOUT_MS
+            int "Reliable DATA acknowledgement timeout (milliseconds)"
+            depends on KLIPPER_ESPNOW_LINK
+            range 20 1000
+            default 100
+
+        config KLIPPER_ESPNOW_MAX_RETRIES
+            int "Reliable DATA retransmission limit"
+            depends on KLIPPER_ESPNOW_LINK
+            range 0 10
+            default 3
+
+        config KLIPPER_ESPNOW_STREAM
+            bool "Enable queued byte-stream payloads"
+            depends on KLIPPER_ESPNOW_LINK
+            default n
+
+        config KLIPPER_ESPNOW_STREAM_BUFFER_SIZE
+            int "Byte-stream buffer size per direction"
+            depends on KLIPPER_ESPNOW_STREAM
+            range 512 16384
+            default 4096
+
+        config KLIPPER_ESPNOW_USB_BRIDGE
+            bool "Bridge USB transparently to the ESP-NOW stream"
+            depends on KLIPPER_ESPNOW_STREAM
+            depends on KLIPPER_ESPNOW_ROLE_COORDINATOR
+            depends on KLIPPER_CONSOLE_USB_CDC
+            default n
+
+    endmenu
 
 endmenu
