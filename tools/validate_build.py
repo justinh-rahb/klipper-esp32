@@ -122,12 +122,20 @@ def main() -> int:
         raise SystemExit(
             f"{args.profile} profile unexpectedly contains Panda hardware code"
         )
-    if args.profile == "dev" and args.target != "esp32":
+    expects_neopixel = (
+        args.profile == "dev" and args.target != "esp32"
+    ) or args.profile == "espnow-remote"
+    if expects_neopixel:
         missing_neopixel = sorted(DEV_NEOPIXEL_COMMANDS - commands)
         if missing_neopixel:
-            raise SystemExit(f"dev profile is missing NeoPixel commands: {missing_neopixel}")
+            raise SystemExit(
+                f"{args.profile} profile is missing NeoPixel commands: "
+                f"{missing_neopixel}"
+            )
         if "neopixel_result oid=%c success=%c" not in responses:
-            raise SystemExit("dev profile is missing the NeoPixel response")
+            raise SystemExit(
+                f"{args.profile} profile is missing the NeoPixel response"
+            )
     if args.target == "esp32" and DEV_NEOPIXEL_COMMANDS & commands:
         raise SystemExit("original ESP32 target unexpectedly contains NeoPixel commands")
     if args.profile == "panda" and DEV_NEOPIXEL_COMMANDS & commands:

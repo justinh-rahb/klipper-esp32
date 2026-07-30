@@ -150,6 +150,33 @@ def send_command(
             raise RuntimeError(f"MCU shutdown during command: {decoded}")
 
 
+def send_neopixel(port, protocol, sequence, timeout, receive_buffer, data):
+    sequence = send_command(
+        port,
+        protocol,
+        sequence,
+        "neopixel_update oid=%c pos=%hu data=%*s",
+        timeout,
+        receive_buffer=receive_buffer,
+        oid=0,
+        pos=0,
+        data=data,
+    )
+    result, sequence = request(
+        port,
+        protocol,
+        sequence,
+        "neopixel_send oid=%c",
+        "neopixel_result",
+        timeout,
+        receive_buffer=receive_buffer,
+        oid=0,
+    )
+    if not result["success"]:
+        raise RuntimeError("NeoPixel RMT transmission failed")
+    return result, sequence
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("device")
@@ -172,7 +199,25 @@ def main():
         type=int,
         help="configure one GRB NeoPixel on this GPIO and set it violet",
     )
+    parser.add_argument(
+        "--neopixel-blinks",
+        type=int,
+        default=0,
+        help="blink the configured NeoPixel this many times, ending off",
+    )
+    parser.add_argument(
+        "--neopixel-blink-seconds",
+        type=float,
+        default=0.25,
+        help="seconds per on or off phase (default: 0.25)",
+    )
     args = parser.parse_args()
+    if args.neopixel_blinks < 0:
+        parser.error("--neopixel-blinks must not be negative")
+    if args.neopixel_blinks and args.neopixel_pin is None:
+        parser.error("--neopixel-blinks requires --neopixel-pin")
+    if args.neopixel_blink_seconds < 0:
+        parser.error("--neopixel-blink-seconds must not be negative")
 
     # Native ESP32 USB uses DTR/RTS for reset and bootloader entry. On the
     # USB Serial/JTAG peripheral, DTR=True leaves the boot strap inactive;
@@ -243,27 +288,37 @@ def main():
                 receive_buffer=receive_buffer,
                 crc=0xC3C3C3C3,
             )
-            sequence = send_command(
-                port,
-                protocol,
-                sequence,
-                "neopixel_update oid=%c pos=%hu data=%*s",
-                args.timeout,
-                receive_buffer=receive_buffer,
-                oid=0,
-                pos=0,
-                data=bytes((0, 32, 32)),  # GRB: low-brightness violet
-            )
-            neopixel_result, sequence = request(
-                port,
-                protocol,
-                sequence,
-                "neopixel_send oid=%c",
-                "neopixel_result",
-                args.timeout,
-                receive_buffer=receive_buffer,
-                oid=0,
-            )
+            violet = bytes((0, 32, 32))  # GRB, low brightness
+            off = bytes((0, 0, 0))
+            if args.neopixel_blinks:
+                for _ in range(args.neopixel_blinks):
+                    neopixel_result, sequence = send_neopixel(
+                        port,
+                        protocol,
+                        sequence,
+                        args.timeout,
+                        receive_buffer,
+                        violet,
+                    )
+                    time.sleep(args.neopixel_blink_seconds)
+                    neopixel_result, sequence = send_neopixel(
+                        port,
+                        protocol,
+                        sequence,
+                        args.timeout,
+                        receive_buffer,
+                        off,
+                    )
+                    time.sleep(args.neopixel_blink_seconds)
+            else:
+                neopixel_result, sequence = send_neopixel(
+                    port,
+                    protocol,
+                    sequence,
+                    args.timeout,
+                    receive_buffer,
+                    violet,
+                )
 
     dictionary = json.loads(__import__("zlib").decompress(raw_dictionary))
     constants = dictionary.get("config", {})
@@ -296,7 +351,16 @@ def main():
     if neopixel_result is not None:
         if not neopixel_result["success"]:
             raise SystemExit("NeoPixel RMT transmission failed")
-        print(f"neopixel: GPIO{args.neopixel_pin} RMT transmission succeeded")
+        if args.neopixel_blinks:
+            print(
+                f"neopixel: GPIO{args.neopixel_pin} completed "
+                f"{args.neopixel_blinks} blink(s) over {2 * args.neopixel_blinks} "
+                "successful RMT transmissions"
+            )
+        else:
+            print(
+                f"neopixel: GPIO{args.neopixel_pin} RMT transmission succeeded"
+            )
 
 
 if __name__ == "__main__":

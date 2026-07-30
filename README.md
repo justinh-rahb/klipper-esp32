@@ -157,6 +157,14 @@ idf.py -B build-esp32c3-espnow-remote -p /dev/cu.usbmodemC3 flash
 python3 tools/probe_mcu.py /dev/cu.usbmodemS3
 ```
 
+To blink the tested C3 node's GPIO8 NeoPixel three times through the S3
+coordinator:
+
+```sh
+python3 tools/probe_mcu.py /dev/cu.usbmodemS3 \
+    --neopixel-pin 8 --neopixel-blinks 3
+```
+
 This first stream implementation uses one reliable DATA frame in flight per
 direction, sequence acknowledgements, duplicate suppression, a 100 ms ACK
 deadline, and three bounded retransmissions. It is intended for protocol
