@@ -23,6 +23,17 @@ sys.path.insert(0, str(KLIPPER_KLIPPY))
 import msgproto  # noqa: E402
 
 
+NEOPIXEL_COLOR_WIPE = (
+    ("red", bytes((0, 32, 0))),
+    ("yellow", bytes((32, 32, 0))),
+    ("green", bytes((32, 0, 0))),
+    ("cyan", bytes((32, 0, 32))),
+    ("blue", bytes((0, 0, 32))),
+    ("magenta", bytes((0, 32, 32))),
+    ("off", bytes((0, 0, 0))),
+)
+
+
 def read_packet(port, parser, deadline, data):
     # Parse buffered bytes first, then block only for the *next* byte and drain
     # whatever else has already arrived. Reading a fixed block (read(256)) under
@@ -211,6 +222,18 @@ def main():
         default=0.25,
         help="seconds per on or off phase (default: 0.25)",
     )
+    parser.add_argument(
+        "--neopixel-color-wipes",
+        type=int,
+        default=0,
+        help="run this many red-to-magenta color wipes, ending off",
+    )
+    parser.add_argument(
+        "--neopixel-wipe-seconds",
+        type=float,
+        default=0.3,
+        help="seconds per color-wipe step (default: 0.3)",
+    )
     args = parser.parse_args()
     if args.neopixel_blinks < 0:
         parser.error("--neopixel-blinks must not be negative")
@@ -218,6 +241,14 @@ def main():
         parser.error("--neopixel-blinks requires --neopixel-pin")
     if args.neopixel_blink_seconds < 0:
         parser.error("--neopixel-blink-seconds must not be negative")
+    if args.neopixel_color_wipes < 0:
+        parser.error("--neopixel-color-wipes must not be negative")
+    if args.neopixel_color_wipes and args.neopixel_pin is None:
+        parser.error("--neopixel-color-wipes requires --neopixel-pin")
+    if args.neopixel_blinks and args.neopixel_color_wipes:
+        parser.error("choose either NeoPixel blinks or color wipes")
+    if args.neopixel_wipe_seconds < 0:
+        parser.error("--neopixel-wipe-seconds must not be negative")
 
     # Native ESP32 USB uses DTR/RTS for reset and bootloader entry. On the
     # USB Serial/JTAG peripheral, DTR=True leaves the boot strap inactive;
@@ -256,6 +287,7 @@ def main():
             receive_buffer=receive_buffer,
         )
         neopixel_result = None
+        neopixel_transmissions = 0
         if args.neopixel_pin is not None:
             sequence = send_command(
                 port,
@@ -300,6 +332,7 @@ def main():
                         receive_buffer,
                         violet,
                     )
+                    neopixel_transmissions += 1
                     time.sleep(args.neopixel_blink_seconds)
                     neopixel_result, sequence = send_neopixel(
                         port,
@@ -309,7 +342,21 @@ def main():
                         receive_buffer,
                         off,
                     )
+                    neopixel_transmissions += 1
                     time.sleep(args.neopixel_blink_seconds)
+            elif args.neopixel_color_wipes:
+                for _ in range(args.neopixel_color_wipes):
+                    for _, color in NEOPIXEL_COLOR_WIPE:
+                        neopixel_result, sequence = send_neopixel(
+                            port,
+                            protocol,
+                            sequence,
+                            args.timeout,
+                            receive_buffer,
+                            color,
+                        )
+                        neopixel_transmissions += 1
+                        time.sleep(args.neopixel_wipe_seconds)
             else:
                 neopixel_result, sequence = send_neopixel(
                     port,
@@ -319,6 +366,7 @@ def main():
                     receive_buffer,
                     violet,
                 )
+                neopixel_transmissions = 1
 
     dictionary = json.loads(__import__("zlib").decompress(raw_dictionary))
     constants = dictionary.get("config", {})
@@ -354,7 +402,17 @@ def main():
         if args.neopixel_blinks:
             print(
                 f"neopixel: GPIO{args.neopixel_pin} completed "
-                f"{args.neopixel_blinks} blink(s) over {2 * args.neopixel_blinks} "
+                f"{args.neopixel_blinks} blink(s) over {neopixel_transmissions} "
+                "successful RMT transmissions"
+            )
+        elif args.neopixel_color_wipes:
+            color_names = " -> ".join(
+                name for name, _ in NEOPIXEL_COLOR_WIPE
+            )
+            print(
+                f"neopixel: GPIO{args.neopixel_pin} completed "
+                f"{args.neopixel_color_wipes} color wipe(s) "
+                f"({color_names}) over {neopixel_transmissions} "
                 "successful RMT transmissions"
             )
         else:

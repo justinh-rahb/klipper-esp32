@@ -165,6 +165,13 @@ python3 tools/probe_mcu.py /dev/cu.usbmodemS3 \
     --neopixel-pin 8 --neopixel-blinks 3
 ```
 
+Or run a red → yellow → green → cyan → blue → magenta → off color wipe:
+
+```sh
+python3 tools/probe_mcu.py /dev/cu.usbmodemS3 \
+    --neopixel-pin 8 --neopixel-color-wipes 2
+```
+
 This first stream implementation uses one reliable DATA frame in flight per
 direction, sequence acknowledgements, duplicate suppression, a 100 ms ACK
 deadline, and three bounded retransmissions. It is intended for protocol
