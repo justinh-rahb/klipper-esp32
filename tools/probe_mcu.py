@@ -174,12 +174,13 @@ def main():
     )
     args = parser.parse_args()
 
-    # Native ESP32 USB uses DTR/RTS for reset and bootloader entry. Open
-    # with both inactive so a protocol probe cannot hold the MCU in reset.
+    # Native ESP32 USB uses DTR/RTS for reset and bootloader entry. On the
+    # USB Serial/JTAG peripheral, DTR=True leaves the boot strap inactive;
+    # DTR=False causes these boards to restart in the ROM downloader.
     port = serial.Serial(
         baudrate=args.baud, timeout=0.05, exclusive=True, port=None
     )
-    port.dtr = False
+    port.dtr = True
     port.rts = False
     port.port = args.device
     with port:

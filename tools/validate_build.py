@@ -60,7 +60,16 @@ def main() -> int:
         type=Path,
         default=Path("build-esp32c3-dev/esp-idf/klipper/klipper.dict"),
     )
-    parser.add_argument("--profile", choices=("dev", "panda", "bentobox"))
+    parser.add_argument(
+        "--profile",
+        choices=(
+            "dev",
+            "panda",
+            "bentobox",
+            "espnow-coordinator",
+            "espnow-node",
+        ),
+    )
     parser.add_argument(
         "--target", choices=("esp32", "esp32c3", "esp32s3"), default="esp32c3"
     )
@@ -107,7 +116,7 @@ def main() -> int:
     lockout = "Panda heater safety interlocks not armed"
     if args.profile == "panda" and lockout not in static_strings:
         raise SystemExit("panda profile is missing the heater safety lockout")
-    if args.profile in ("dev", "bentobox") and lockout in static_strings:
+    if args.profile != "panda" and lockout in static_strings:
         raise SystemExit(
             f"{args.profile} profile unexpectedly contains Panda hardware code"
         )
@@ -136,6 +145,26 @@ def main() -> int:
         i2c_buses = dictionary.get("enumerations", {}).get("i2c_bus", {})
         if i2c_buses.get("i2c0") != 0:
             raise SystemExit("bentobox profile is missing hardware I2C bus i2c0")
+    if args.profile in ("espnow-coordinator", "espnow-node"):
+        if "query_espnow" not in commands:
+            raise SystemExit(f"{args.profile} is missing query_espnow")
+        status_response = (
+            "espnow_status peer=%c tx=%u delivered=%u failed=%u rx=%u ack=%u "
+            "duplicates=%u errors=%u drops=%u rssi=%i"
+        )
+        if status_response not in responses:
+            raise SystemExit(f"{args.profile} is missing espnow_status")
+        expected_role = 1 if args.profile == "espnow-coordinator" else 2
+        if config.get("ESPNOW_ROLE") != expected_role:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_ROLE={expected_role}, "
+                f"got {config.get('ESPNOW_ROLE')!r}"
+            )
+        if config.get("ESPNOW_CHANNEL") != 1:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_CHANNEL=1, "
+                f"got {config.get('ESPNOW_CHANNEL')!r}"
+            )
 
     print(
         f"validated {args.dictionary}: "

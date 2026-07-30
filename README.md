@@ -106,6 +106,8 @@ source ~/esp/esp-idf/export.sh
 ./build.sh dev esp32s3
 ./build.sh bentobox
 ./build.sh panda
+./build.sh espnow-coordinator esp32s3
+./build.sh espnow-node esp32c3
 ```
 
 Omitting the target keeps the existing ESP32-C3 default. Only the generic
@@ -125,6 +127,47 @@ Artifacts include:
 
 The dictionary is embedded in the MCU image and transferred during Klipper's
 identify handshake; it does not need to be copied to the host.
+
+### Experimental ESP-NOW link
+
+The `espnow-coordinator` and `espnow-node` profiles run framed discovery,
+heartbeats, and protocol acknowledgements alongside their normal USB Klipper
+consoles. They are a link-layer experiment only: ESP-NOW does not carry
+Klipper commands yet.
+
+Build and flash the S3 coordinator and C3 node, leave both powered, then query
+them through their USB devices:
+
+```sh
+./build.sh espnow-coordinator esp32s3
+./build.sh espnow-node esp32c3
+idf.py -B build-esp32s3-espnow-coordinator -p /dev/cu.usbmodemS3 flash
+idf.py -B build-esp32c3-espnow-node -p /dev/cu.usbmodemC3 flash
+python3 tools/espnow_probe.py \
+    /dev/cu.usbmodemS3 /dev/cu.usbmodemC3
+```
+
+The probe exits successfully only after both boards report peer discovery,
+received frames, and protocol-level acknowledgements. It also reports
+link-layer delivery failures, decode errors, duplicates, queue drops, and the
+most recent RSSI.
+
+On native USB Serial/JTAG boards that return to the ROM downloader when the
+flashing process closes its serial device, start each flashed image without
+another hardware strap reset by RAM-booting its second-stage bootloader:
+
+```sh
+python3 -m esptool --chip esp32s3 --after no_reset \
+    -p /dev/cu.usbmodemS3 load_ram \
+    build-esp32s3-espnow-coordinator/bootloader/bootloader.bin
+python3 -m esptool --chip esp32c3 --after no_reset \
+    -p /dev/cu.usbmodemC3 load_ram \
+    build-esp32c3-espnow-node/bootloader/bootloader.bin
+```
+
+Run `espnow_probe.py` immediately afterward. Some native USB implementations
+reset when the first host session closes, so avoid a separate wired probe
+between the RAM boot and the combined ESP-NOW probe.
 
 ## Flash and probe a development board
 

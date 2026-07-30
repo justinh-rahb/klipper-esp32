@@ -1529,4 +1529,41 @@ menu "Klipper Firmware Configuration"
         help
             Size of console receive buffer for command processing
 
+    menu "Experimental ESP-NOW Link"
+
+        config KLIPPER_ESPNOW_LINK
+            bool "Enable ESP-NOW link experiment"
+            depends on SOC_WIFI_SUPPORTED
+            default n
+            help
+                Run the framed ESP-NOW discovery and heartbeat experiment
+                alongside the normal USB or UART Klipper console. This does
+                not carry Klipper commands yet.
+
+        choice KLIPPER_ESPNOW_ROLE
+            prompt "ESP-NOW role"
+            depends on KLIPPER_ESPNOW_LINK
+            default KLIPPER_ESPNOW_ROLE_NODE
+
+            config KLIPPER_ESPNOW_ROLE_COORDINATOR
+                bool "Coordinator"
+
+            config KLIPPER_ESPNOW_ROLE_NODE
+                bool "Node"
+        endchoice
+
+        config KLIPPER_ESPNOW_CHANNEL
+            int "Wi-Fi channel"
+            depends on KLIPPER_ESPNOW_LINK
+            range 1 14
+            default 1
+
+        config KLIPPER_ESPNOW_HEARTBEAT_MS
+            int "Heartbeat interval (milliseconds)"
+            depends on KLIPPER_ESPNOW_LINK
+            range 100 10000
+            default 1000
+
+    endmenu
+
 endmenu
