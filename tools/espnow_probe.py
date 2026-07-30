@@ -61,6 +61,47 @@ def query(device, timeout, open_delay):
                 "pong": pong["token"],
                 "pong_received": pong["received"],
             }
+            before_timeout, sequence = pm.request(
+                port,
+                protocol,
+                sequence,
+                "query_espnow_reliability",
+                "espnow_reliability",
+                timeout,
+                receive_buffer,
+            )
+            sequence = pm.send_command(
+                port,
+                protocol,
+                sequence,
+                "espnow_timeout_probe token=%u",
+                timeout,
+                receive_buffer,
+                token=PING_TOKEN ^ 0xFFFFFFFF,
+            )
+            timeout_seconds = (
+                config["ESPNOW_ACK_TIMEOUT_MS"]
+                * (config["ESPNOW_MAX_RETRIES"] + 1)
+                / 1000.0
+            )
+            time.sleep(timeout_seconds + 0.15)
+            after_timeout, sequence = pm.request(
+                port,
+                protocol,
+                sequence,
+                "query_espnow_reliability",
+                "espnow_reliability",
+                timeout,
+                receive_buffer,
+            )
+            ping_status.update({
+                "retry_delta": (
+                    after_timeout["retries"] - before_timeout["retries"]
+                ),
+                "timeout_delta": (
+                    after_timeout["timeouts"] - before_timeout["timeouts"]
+                ),
+            })
         status, sequence = pm.request(
             port,
             protocol,
@@ -70,14 +111,27 @@ def query(device, timeout, open_delay):
             timeout,
             receive_buffer,
         )
+        reliability, sequence = pm.request(
+            port,
+            protocol,
+            sequence,
+            "query_espnow_reliability",
+            "espnow_reliability",
+            timeout,
+            receive_buffer,
+        )
 
     return {
         "device": device,
         "mcu": config.get("MCU"),
         "role": config.get("ESPNOW_ROLE"),
         "channel": config.get("ESPNOW_CHANNEL"),
+        "ack_timeout_ms": config.get("ESPNOW_ACK_TIMEOUT_MS"),
+        "max_retries": config.get("ESPNOW_MAX_RETRIES"),
         **ping_status,
         **{key: value for key, value in status.items()
+           if not key.startswith("#")},
+        **{key: value for key, value in reliability.items()
            if not key.startswith("#")},
     }
 
@@ -114,6 +168,11 @@ def main():
     if (not coordinator.get("pong_received")
             or coordinator.get("pong") != PING_TOKEN):
         raise SystemExit("ESP-NOW payload echo did not preserve the ping token")
+    if (coordinator.get("retry_delta") != coordinator["max_retries"]
+            or coordinator.get("timeout_delta") != 1):
+        raise SystemExit(
+            "ESP-NOW timeout probe did not exhaust its retry limit exactly once"
+        )
 
 
 if __name__ == "__main__":

@@ -131,9 +131,9 @@ identify handshake; it does not need to be copied to the host.
 ### Experimental ESP-NOW link
 
 The `espnow-coordinator` and `espnow-node` profiles run framed discovery,
-heartbeats, protocol acknowledgements, and an end-to-end payload echo alongside
-their normal USB Klipper consoles. They are a link-layer experiment only:
-ESP-NOW does not carry Klipper commands yet.
+heartbeats, bounded DATA retransmission, protocol acknowledgements, and an
+end-to-end payload echo alongside their normal USB Klipper consoles. They are a
+link-layer experiment only: ESP-NOW does not carry Klipper commands yet.
 
 Build and flash the S3 coordinator and C3 node, leave both powered, then query
 them through their USB devices:
@@ -149,8 +149,11 @@ python3 tools/espnow_probe.py \
 
 The probe exits successfully only after both boards report peer discovery,
 received frames, and protocol-level acknowledgements, and the C3 has echoed an
-exact 32-bit token back to the S3. It also reports link-layer delivery failures,
-decode errors, duplicates, queue drops, and the most recent RSSI.
+exact 32-bit token back to the S3. It then sends a frame to an unassigned
+logical destination and requires the configured three retransmissions and one
+terminal timeout. The report also includes link-layer delivery failures,
+decode errors, duplicates, queue drops, unmatched acknowledgements, and the
+most recent RSSI.
 
 On native USB Serial/JTAG boards that return to the ROM downloader when the
 flashing process closes its serial device, start each flashed image without

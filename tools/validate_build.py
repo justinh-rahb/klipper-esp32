@@ -165,7 +165,32 @@ def main() -> int:
                 f"{args.profile}: expected ESPNOW_CHANNEL=1, "
                 f"got {config.get('ESPNOW_CHANNEL')!r}"
             )
-        ping_commands = {"espnow_ping token=%u", "query_espnow_ping"}
+        if config.get("ESPNOW_ACK_TIMEOUT_MS") != 100:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_ACK_TIMEOUT_MS=100, "
+                f"got {config.get('ESPNOW_ACK_TIMEOUT_MS')!r}"
+            )
+        if config.get("ESPNOW_MAX_RETRIES") != 3:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_MAX_RETRIES=3, "
+                f"got {config.get('ESPNOW_MAX_RETRIES')!r}"
+            )
+        if "query_espnow_reliability" not in commands:
+            raise SystemExit(
+                f"{args.profile} is missing query_espnow_reliability"
+            )
+        reliability_response = (
+            "espnow_reliability retries=%u timeouts=%u busy=%u unmatched=%u"
+        )
+        if reliability_response not in responses:
+            raise SystemExit(
+                f"{args.profile} is missing espnow_reliability"
+            )
+        ping_commands = {
+            "espnow_ping token=%u",
+            "espnow_timeout_probe token=%u",
+            "query_espnow_ping",
+        }
         if args.profile == "espnow-coordinator":
             missing_ping = sorted(ping_commands - commands)
             if missing_ping:

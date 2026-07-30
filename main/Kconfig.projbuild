@@ -1536,9 +1536,9 @@ menu "Klipper Firmware Configuration"
             depends on SOC_WIFI_SUPPORTED
             default n
             help
-                Run the framed ESP-NOW discovery and heartbeat experiment
-                alongside the normal USB or UART Klipper console. This does
-                not carry Klipper commands yet.
+                Run the framed ESP-NOW discovery, heartbeat, and reliable DATA
+                experiment alongside the normal USB or UART Klipper console.
+                This does not carry Klipper commands yet.
 
         choice KLIPPER_ESPNOW_ROLE
             prompt "ESP-NOW role"
@@ -1563,6 +1563,18 @@ menu "Klipper Firmware Configuration"
             depends on KLIPPER_ESPNOW_LINK
             range 100 10000
             default 1000
+
+        config KLIPPER_ESPNOW_ACK_TIMEOUT_MS
+            int "Reliable DATA acknowledgement timeout (milliseconds)"
+            depends on KLIPPER_ESPNOW_LINK
+            range 20 1000
+            default 100
+
+        config KLIPPER_ESPNOW_MAX_RETRIES
+            int "Reliable DATA retransmission limit"
+            depends on KLIPPER_ESPNOW_LINK
+            range 0 10
+            default 3
 
     endmenu
 

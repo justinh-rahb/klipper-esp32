@@ -1,8 +1,9 @@
-// Experimental framed ESP-NOW discovery and heartbeat link.
+// Experimental framed ESP-NOW discovery and reliable DATA link.
 //
 // This deliberately runs beside the wired Klipper console. It proves radio
-// initialization, peer discovery, frame validation, unicast delivery, and
-// protocol-level acknowledgements before the radio is trusted as a transport.
+// initialization, peer discovery, frame validation, bounded retransmission,
+// duplicate suppression, and protocol-level acknowledgements before the radio
+// is trusted as a transport.
 //
 // Copyright (C) 2026 Justin Hayes <justinh@rahb.ca>
 //
@@ -40,6 +41,8 @@
 
 DECL_CONSTANT("ESPNOW_ROLE", ESPNOW_ROLE_VALUE);
 DECL_CONSTANT("ESPNOW_CHANNEL", CONFIG_KLIPPER_ESPNOW_CHANNEL);
+DECL_CONSTANT("ESPNOW_ACK_TIMEOUT_MS", CONFIG_KLIPPER_ESPNOW_ACK_TIMEOUT_MS);
+DECL_CONSTANT("ESPNOW_MAX_RETRIES", CONFIG_KLIPPER_ESPNOW_MAX_RETRIES);
 
 struct espnow_event {
     struct transport_frame frame;
@@ -55,9 +58,21 @@ struct espnow_stats {
     uint32_t rx_acknowledgements;
     uint32_t rx_data;
     uint32_t rx_duplicates;
+    uint32_t tx_retries;
+    uint32_t tx_timeouts;
+    uint32_t tx_busy;
+    uint32_t rx_unmatched_acknowledgements;
     uint32_t rx_errors;
     uint32_t queue_drops;
     int32_t last_rssi;
+};
+
+struct reliable_transmit {
+    struct transport_frame frame;
+    uint8_t destination_mac[ESP_NOW_ETH_ALEN];
+    TickType_t deadline;
+    uint8_t retries;
+    bool active;
 };
 
 static QueueHandle_t event_queue;
@@ -66,11 +81,12 @@ static struct espnow_stats link_stats;
 static uint8_t discovered_peer_mac[ESP_NOW_ETH_ALEN];
 static bool discovered_peer;
 static uint16_t next_sequence;
-static uint16_t last_data_sequence;
-static uint16_t last_received_sequence;
-static bool last_received_valid;
+static uint16_t last_received_data_sequence;
+static bool last_received_data_valid;
+static struct reliable_transmit reliable_tx;
 #if CONFIG_KLIPPER_ESPNOW_ROLE_COORDINATOR
 static uint32_t pending_ping_token;
+static uint16_t pending_ping_destination;
 static bool ping_pending;
 static uint32_t last_pong_token;
 static bool last_pong_valid;
@@ -137,6 +153,25 @@ add_peer(const uint8_t *mac)
 }
 
 static int
+transmit_frame(const uint8_t *mac, const struct transport_frame *frame)
+{
+    uint8_t encoded[TRANSPORT_FRAME_ENCODED_MAX];
+    int encoded_length = transport_frame_encode(
+        encoded, sizeof(encoded), frame);
+    if (encoded_length < 0)
+        return encoded_length;
+
+    esp_err_t result = esp_now_send(mac, encoded, encoded_length);
+    if (result != ESP_OK) {
+        stats_increment(&link_stats.tx_failed);
+        return -result;
+    }
+
+    stats_increment(&link_stats.tx_frames);
+    return 0;
+}
+
+static int
 send_frame(const uint8_t *mac, uint8_t type, uint8_t flags,
            uint16_t destination, uint16_t acknowledgement,
            const uint8_t *payload, uint8_t payload_length)
@@ -152,22 +187,59 @@ send_frame(const uint8_t *mac, uint8_t type, uint8_t flags,
     };
     if (payload_length)
         memcpy(frame.payload, payload, payload_length);
-    uint8_t encoded[TRANSPORT_FRAME_ENCODED_MAX];
-    int encoded_length = transport_frame_encode(
-        encoded, sizeof(encoded), &frame);
-    if (encoded_length < 0)
-        return encoded_length;
+    return transmit_frame(mac, &frame);
+}
 
-    esp_err_t result = esp_now_send(mac, encoded, encoded_length);
-    if (result != ESP_OK) {
-        stats_increment(&link_stats.tx_failed);
-        return -result;
+static int
+send_reliable_data(const uint8_t *mac, uint16_t destination,
+                   const uint8_t *payload, uint8_t payload_length,
+                   TickType_t now)
+{
+    if (reliable_tx.active) {
+        stats_increment(&link_stats.tx_busy);
+        return -1;
     }
 
-    if (type != TRANSPORT_FRAME_ACK)
-        last_data_sequence = frame.sequence;
-    stats_increment(&link_stats.tx_frames);
+    reliable_tx.frame = (struct transport_frame) {
+        .type = TRANSPORT_FRAME_DATA,
+        .flags = TRANSPORT_FRAME_ACK_REQUIRED,
+        .source = LOCAL_PEER_ID,
+        .destination = destination,
+        .sequence = next_sequence++,
+        .payload_length = payload_length,
+    };
+    if (payload_length)
+        memcpy(reliable_tx.frame.payload, payload, payload_length);
+    memcpy(reliable_tx.destination_mac, mac, ESP_NOW_ETH_ALEN);
+    reliable_tx.deadline = now + pdMS_TO_TICKS(
+        CONFIG_KLIPPER_ESPNOW_ACK_TIMEOUT_MS);
+    reliable_tx.retries = 0;
+    reliable_tx.active = true;
+    // Once accepted into the reliable slot, an immediate radio submission
+    // failure is handled by the same bounded retry schedule as a lost ACK.
+    transmit_frame(reliable_tx.destination_mac, &reliable_tx.frame);
     return 0;
+}
+
+static void
+service_reliable_transmit(TickType_t now)
+{
+    if (!reliable_tx.active
+        || (int32_t)(now - reliable_tx.deadline) < 0)
+        return;
+
+    if (reliable_tx.retries >= CONFIG_KLIPPER_ESPNOW_MAX_RETRIES) {
+        reliable_tx.active = false;
+        stats_increment(&link_stats.tx_timeouts);
+        return;
+    }
+
+    reliable_tx.retries++;
+    reliable_tx.frame.flags |= TRANSPORT_FRAME_RETRANSMIT;
+    reliable_tx.deadline = now + pdMS_TO_TICKS(
+        CONFIG_KLIPPER_ESPNOW_ACK_TIMEOUT_MS);
+    stats_increment(&link_stats.tx_retries);
+    transmit_frame(reliable_tx.destination_mac, &reliable_tx.frame);
 }
 
 static void
@@ -192,12 +264,30 @@ process_event(const struct espnow_event *event)
     portEXIT_CRITICAL(&link_lock);
 
     if (frame->type == TRANSPORT_FRAME_ACK) {
-        if (frame->acknowledgement == last_data_sequence)
+        if (reliable_tx.active
+            && frame->acknowledgement == reliable_tx.frame.sequence) {
+            reliable_tx.active = false;
             stats_increment(&link_stats.rx_acknowledgements);
+        } else {
+            stats_increment(&link_stats.rx_unmatched_acknowledgements);
+        }
         return;
     }
 
     if (frame->type == TRANSPORT_FRAME_DATA) {
+        bool duplicate = last_received_data_valid
+                         && frame->sequence == last_received_data_sequence;
+        last_received_data_sequence = frame->sequence;
+        last_received_data_valid = true;
+        if (duplicate)
+            stats_increment(&link_stats.rx_duplicates);
+
+        if (frame->flags & TRANSPORT_FRAME_ACK_REQUIRED)
+            send_frame(event->source_mac, TRANSPORT_FRAME_ACK, 0,
+                       frame->source, frame->sequence, NULL, 0);
+        if (duplicate)
+            return;
+
         stats_increment(&link_stats.rx_data);
         if (frame->payload_length == sizeof(uint32_t)) {
 #if CONFIG_KLIPPER_ESPNOW_ROLE_COORDINATOR
@@ -210,19 +300,13 @@ process_event(const struct espnow_event *event)
             last_pong_valid = true;
             portEXIT_CRITICAL(&link_lock);
 #else
-            send_frame(event->source_mac, TRANSPORT_FRAME_DATA,
-                       TRANSPORT_FRAME_ACK_REQUIRED, frame->source, 0,
-                       frame->payload, frame->payload_length);
+            send_reliable_data(event->source_mac, frame->source,
+                               frame->payload, frame->payload_length,
+                               xTaskGetTickCount());
 #endif
         }
+        return;
     }
-
-    bool duplicate = last_received_valid
-                     && frame->sequence == last_received_sequence;
-    last_received_sequence = frame->sequence;
-    last_received_valid = true;
-    if (duplicate)
-        stats_increment(&link_stats.rx_duplicates);
 
     if (frame->flags & TRANSPORT_FRAME_ACK_REQUIRED)
         send_frame(event->source_mac, TRANSPORT_FRAME_ACK, 0, frame->source,
@@ -241,6 +325,8 @@ espnow_link_task(void *unused)
             process_event(&event);
 
         TickType_t now = xTaskGetTickCount();
+        service_reliable_transmit(now);
+
         uint8_t destination_mac[ESP_NOW_ETH_ALEN];
         bool have_peer;
         portENTER_CRITICAL(&link_lock);
@@ -252,12 +338,12 @@ espnow_link_task(void *unused)
         if (have_peer) {
 #if CONFIG_KLIPPER_ESPNOW_ROLE_COORDINATOR
             uint32_t ping_token;
+            uint16_t ping_destination;
             bool send_ping;
             portENTER_CRITICAL(&link_lock);
-            send_ping = have_peer && ping_pending;
+            send_ping = ping_pending && !reliable_tx.active;
             ping_token = pending_ping_token;
-            if (send_ping)
-                ping_pending = false;
+            ping_destination = pending_ping_destination;
             portEXIT_CRITICAL(&link_lock);
             if (send_ping) {
                 uint8_t payload[sizeof(ping_token)] = {
@@ -266,9 +352,13 @@ espnow_link_task(void *unused)
                     ping_token >> 16,
                     ping_token >> 24,
                 };
-                send_frame(destination_mac, TRANSPORT_FRAME_DATA,
-                           TRANSPORT_FRAME_ACK_REQUIRED, REMOTE_PEER_ID, 0,
-                           payload, sizeof(payload));
+                if (!send_reliable_data(
+                        destination_mac, ping_destination, payload,
+                        sizeof(payload), now)) {
+                    portENTER_CRITICAL(&link_lock);
+                    ping_pending = false;
+                    portEXIT_CRITICAL(&link_lock);
+                }
             }
 #endif
         }
@@ -279,8 +369,7 @@ espnow_link_task(void *unused)
 
         if (have_peer) {
             send_frame(destination_mac, TRANSPORT_FRAME_HEARTBEAT,
-                       TRANSPORT_FRAME_ACK_REQUIRED, REMOTE_PEER_ID, 0,
-                       NULL, 0);
+                       0, REMOTE_PEER_ID, 0, NULL, 0);
         } else {
             send_frame(broadcast_mac, TRANSPORT_FRAME_HELLO, 0,
                        TRANSPORT_PEER_BROADCAST, 0, NULL, 0);
@@ -349,18 +438,54 @@ command_query_espnow(uint32_t *args)
 }
 DECL_COMMAND_FLAGS(command_query_espnow, HF_IN_SHUTDOWN, "query_espnow");
 
+void
+command_query_espnow_reliability(uint32_t *args)
+{
+    (void)args;
+    struct espnow_stats snapshot;
+    portENTER_CRITICAL(&link_lock);
+    snapshot = link_stats;
+    portEXIT_CRITICAL(&link_lock);
+    sendf("espnow_reliability retries=%u timeouts=%u busy=%u unmatched=%u",
+          snapshot.tx_retries, snapshot.tx_timeouts, snapshot.tx_busy,
+          snapshot.rx_unmatched_acknowledgements);
+}
+DECL_COMMAND_FLAGS(command_query_espnow_reliability, HF_IN_SHUTDOWN,
+                   "query_espnow_reliability");
+
 #if CONFIG_KLIPPER_ESPNOW_ROLE_COORDINATOR
+static void
+queue_ping(uint32_t token, uint16_t destination)
+{
+    portENTER_CRITICAL(&link_lock);
+    if (ping_pending) {
+        link_stats.tx_busy++;
+    } else {
+        pending_ping_token = token;
+        pending_ping_destination = destination;
+        ping_pending = true;
+        last_pong_valid = false;
+    }
+    portEXIT_CRITICAL(&link_lock);
+}
+
 void
 command_espnow_ping(uint32_t *args)
 {
-    portENTER_CRITICAL(&link_lock);
-    pending_ping_token = args[0];
-    ping_pending = true;
-    last_pong_valid = false;
-    portEXIT_CRITICAL(&link_lock);
+    queue_ping(args[0], REMOTE_PEER_ID);
 }
 DECL_COMMAND_FLAGS(command_espnow_ping, HF_IN_SHUTDOWN,
                    "espnow_ping token=%u");
+
+void
+command_espnow_timeout_probe(uint32_t *args)
+{
+    // Use the discovered peer's MAC but an unassigned logical destination.
+    // Link-layer delivery succeeds; protocol-level acknowledgement must not.
+    queue_ping(args[0], REMOTE_PEER_ID + 1);
+}
+DECL_COMMAND_FLAGS(command_espnow_timeout_probe, HF_IN_SHUTDOWN,
+                   "espnow_timeout_probe token=%u");
 
 void
 command_query_espnow_ping(uint32_t *args)
