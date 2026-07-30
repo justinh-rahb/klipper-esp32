@@ -7,9 +7,9 @@ set -eu
 profile="${1:-dev}"
 target="${2:-esp32c3}"
 case "$profile" in
-    dev|panda|bentobox|espnow-coordinator|espnow-node) ;;
+    dev|panda|bentobox|espnow-coordinator|espnow-node|espnow-bridge|espnow-remote) ;;
     *)
-        echo "usage: $0 [dev|panda|bentobox|espnow-coordinator|espnow-node] [esp32|esp32c3|esp32s3]" >&2
+        echo "usage: $0 [dev|panda|bentobox|espnow-coordinator|espnow-node|espnow-bridge|espnow-remote] [esp32|esp32c3|esp32s3]" >&2
         exit 2
         ;;
 esac
@@ -17,20 +17,20 @@ esac
 case "$target" in
     esp32|esp32c3|esp32s3) ;;
     *)
-        echo "usage: $0 [dev|panda|bentobox|espnow-coordinator|espnow-node] [esp32|esp32c3|esp32s3]" >&2
+        echo "usage: $0 [dev|panda|bentobox|espnow-coordinator|espnow-node|espnow-bridge|espnow-remote] [esp32|esp32c3|esp32s3]" >&2
         exit 2
         ;;
 esac
 
 case "$profile:$target" in
-    panda:esp32c3|bentobox:esp32c3|espnow-node:esp32c3|espnow-coordinator:esp32s3)
+    panda:esp32c3|bentobox:esp32c3|espnow-node:esp32c3|espnow-remote:esp32c3|espnow-coordinator:esp32s3|espnow-bridge:esp32s3)
         ;;
     panda:*|bentobox:*)
         echo "$profile is an ESP32-C3 product profile" >&2
         exit 2
         ;;
-    espnow-node:*|espnow-coordinator:*)
-        echo "use espnow-node with esp32c3 and espnow-coordinator with esp32s3" >&2
+    espnow-node:*|espnow-remote:*|espnow-coordinator:*|espnow-bridge:*)
+        echo "use ESP-NOW nodes/remotes with esp32c3 and coordinators/bridges with esp32s3" >&2
         exit 2
         ;;
 esac

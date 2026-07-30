@@ -1459,6 +1459,12 @@ menu "Klipper Firmware Configuration"
             help
                 Use USB CDC (Virtual COM port) for console communication
                 Only available on ESP32 variants with USB support
+
+        config KLIPPER_CONSOLE_ESPNOW
+            bool "ESP-NOW Console"
+            depends on KLIPPER_ESPNOW_LINK && KLIPPER_ESPNOW_STREAM
+            help
+                Carry the Klipper byte stream over the reliable ESP-NOW link
     endchoice
     
     # UART Console Configuration
@@ -1575,6 +1581,24 @@ menu "Klipper Firmware Configuration"
             depends on KLIPPER_ESPNOW_LINK
             range 0 10
             default 3
+
+        config KLIPPER_ESPNOW_STREAM
+            bool "Enable queued byte-stream payloads"
+            depends on KLIPPER_ESPNOW_LINK
+            default n
+
+        config KLIPPER_ESPNOW_STREAM_BUFFER_SIZE
+            int "Byte-stream buffer size per direction"
+            depends on KLIPPER_ESPNOW_STREAM
+            range 512 16384
+            default 4096
+
+        config KLIPPER_ESPNOW_USB_BRIDGE
+            bool "Bridge USB transparently to the ESP-NOW stream"
+            depends on KLIPPER_ESPNOW_STREAM
+            depends on KLIPPER_ESPNOW_ROLE_COORDINATOR
+            depends on KLIPPER_CONSOLE_USB_CDC
+            default n
 
     endmenu
 

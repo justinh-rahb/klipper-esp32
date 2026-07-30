@@ -1,14 +1,13 @@
-// Experimental framed ESP-NOW discovery and reliable DATA link.
+// Experimental framed ESP-NOW discovery, reliable DATA link, and byte stream.
 //
-// This deliberately runs beside the wired Klipper console. It proves radio
-// initialization, peer discovery, frame validation, bounded retransmission,
-// duplicate suppression, and protocol-level acknowledgements before the radio
-// is trusted as a transport.
+// Diagnostic profiles run this beside the wired Klipper console. Stream
+// profiles use it as the console itself or behind a transparent USB bridge.
 //
 // Copyright (C) 2026 Justin Hayes <justinh@rahb.ca>
 //
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
+#include <errno.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -20,14 +19,21 @@
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/stream_buffer.h"
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "sched.h"
+#include "espnow_link.h"
 #include "transport_frame.h"
 
 #define ESPNOW_EVENT_QUEUE_LENGTH 8
 #define ESPNOW_TASK_STACK_SIZE 4096
 #define ESPNOW_TASK_PRIORITY 5
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+#define ESPNOW_TASK_POLL_MS 2
+#else
+#define ESPNOW_TASK_POLL_MS 50
+#endif
 
 #if CONFIG_KLIPPER_ESPNOW_ROLE_COORDINATOR
 #define LOCAL_PEER_ID TRANSPORT_PEER_COORDINATOR
@@ -43,6 +49,11 @@ DECL_CONSTANT("ESPNOW_ROLE", ESPNOW_ROLE_VALUE);
 DECL_CONSTANT("ESPNOW_CHANNEL", CONFIG_KLIPPER_ESPNOW_CHANNEL);
 DECL_CONSTANT("ESPNOW_ACK_TIMEOUT_MS", CONFIG_KLIPPER_ESPNOW_ACK_TIMEOUT_MS);
 DECL_CONSTANT("ESPNOW_MAX_RETRIES", CONFIG_KLIPPER_ESPNOW_MAX_RETRIES);
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+DECL_CONSTANT("ESPNOW_STREAM", 1);
+#else
+DECL_CONSTANT("ESPNOW_STREAM", 0);
+#endif
 
 struct espnow_event {
     struct transport_frame frame;
@@ -76,6 +87,10 @@ struct reliable_transmit {
 };
 
 static QueueHandle_t event_queue;
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+static StreamBufferHandle_t stream_receive_buffer;
+static StreamBufferHandle_t stream_transmit_buffer;
+#endif
 static portMUX_TYPE link_lock = portMUX_INITIALIZER_UNLOCKED;
 static struct espnow_stats link_stats;
 static uint8_t discovered_peer_mac[ESP_NOW_ETH_ALEN];
@@ -84,6 +99,7 @@ static uint16_t next_sequence;
 static uint16_t last_received_data_sequence;
 static bool last_received_data_valid;
 static struct reliable_transmit reliable_tx;
+static bool link_started;
 #if CONFIG_KLIPPER_ESPNOW_ROLE_COORDINATOR
 static uint32_t pending_ping_token;
 static uint16_t pending_ping_destination;
@@ -277,18 +293,33 @@ process_event(const struct espnow_event *event)
     if (frame->type == TRANSPORT_FRAME_DATA) {
         bool duplicate = last_received_data_valid
                          && frame->sequence == last_received_data_sequence;
+        if (duplicate) {
+            stats_increment(&link_stats.rx_duplicates);
+            if (frame->flags & TRANSPORT_FRAME_ACK_REQUIRED)
+                send_frame(event->source_mac, TRANSPORT_FRAME_ACK, 0,
+                           frame->source, frame->sequence, NULL, 0);
+            return;
+        }
+
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+        if (xStreamBufferSpacesAvailable(stream_receive_buffer)
+            < frame->payload_length
+            || xStreamBufferSend(stream_receive_buffer, frame->payload,
+                                 frame->payload_length, 0)
+                   != frame->payload_length) {
+            stats_increment(&link_stats.queue_drops);
+            return;
+        }
+#endif
+
         last_received_data_sequence = frame->sequence;
         last_received_data_valid = true;
-        if (duplicate)
-            stats_increment(&link_stats.rx_duplicates);
-
         if (frame->flags & TRANSPORT_FRAME_ACK_REQUIRED)
             send_frame(event->source_mac, TRANSPORT_FRAME_ACK, 0,
                        frame->source, frame->sequence, NULL, 0);
-        if (duplicate)
-            return;
-
         stats_increment(&link_stats.rx_data);
+
+#if !CONFIG_KLIPPER_ESPNOW_STREAM
         if (frame->payload_length == sizeof(uint32_t)) {
 #if CONFIG_KLIPPER_ESPNOW_ROLE_COORDINATOR
             uint32_t token = ((uint32_t)frame->payload[0])
@@ -305,6 +336,7 @@ process_event(const struct espnow_event *event)
                                xTaskGetTickCount());
 #endif
         }
+#endif
         return;
     }
 
@@ -321,7 +353,8 @@ espnow_link_task(void *unused)
 
     for (;;) {
         struct espnow_event event;
-        if (xQueueReceive(event_queue, &event, pdMS_TO_TICKS(50)) == pdTRUE)
+        if (xQueueReceive(event_queue, &event,
+                          pdMS_TO_TICKS(ESPNOW_TASK_POLL_MS)) == pdTRUE)
             process_event(&event);
 
         TickType_t now = xTaskGetTickCount();
@@ -363,6 +396,17 @@ espnow_link_task(void *unused)
 #endif
         }
 
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+        if (have_peer && !reliable_tx.active) {
+            uint8_t payload[TRANSPORT_FRAME_PAYLOAD_MAX];
+            size_t payload_length = xStreamBufferReceive(
+                stream_transmit_buffer, payload, sizeof(payload), 0);
+            if (payload_length)
+                send_reliable_data(destination_mac, REMOTE_PEER_ID, payload,
+                                   payload_length, now);
+        }
+#endif
+
         if (now - last_send < pdMS_TO_TICKS(CONFIG_KLIPPER_ESPNOW_HEARTBEAT_MS))
             continue;
         last_send = now;
@@ -377,9 +421,12 @@ espnow_link_task(void *unused)
     }
 }
 
-void
-espnow_link_init(void)
+int
+espnow_link_start(void)
 {
+    if (link_started)
+        return 0;
+
     ESP_ERROR_CHECK(nvs_flash_init());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -395,10 +442,17 @@ espnow_link_init(void)
 
     event_queue = xQueueCreate(ESPNOW_EVENT_QUEUE_LENGTH,
                                sizeof(struct espnow_event));
-    if (!event_queue) {
-        shutdown("Unable to allocate ESP-NOW event queue");
-        return;
-    }
+    if (!event_queue)
+        return -ENOMEM;
+
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+    stream_receive_buffer = xStreamBufferCreate(
+        CONFIG_KLIPPER_ESPNOW_STREAM_BUFFER_SIZE, 1);
+    stream_transmit_buffer = xStreamBufferCreate(
+        CONFIG_KLIPPER_ESPNOW_STREAM_BUFFER_SIZE, 1);
+    if (!stream_receive_buffer || !stream_transmit_buffer)
+        return -ENOMEM;
+#endif
 
     ESP_ERROR_CHECK(esp_now_init());
     ESP_ERROR_CHECK(esp_now_register_send_cb(espnow_send_callback));
@@ -409,12 +463,49 @@ espnow_link_init(void)
         espnow_link_task, "espnow_link", ESPNOW_TASK_STACK_SIZE, NULL,
         ESPNOW_TASK_PRIORITY, NULL,
         CONFIG_FREERTOS_NUMBER_OF_CORES > 1 ? 1 : 0);
-    if (result != pdPASS) {
-        shutdown("Unable to create ESP-NOW link task");
-        return;
-    }
+    if (result != pdPASS)
+        return -ENOMEM;
+
+    link_started = true;
+    return 0;
+}
+
+void
+espnow_link_init(void)
+{
+    if (espnow_link_start())
+        shutdown("Unable to start ESP-NOW link");
 }
 DECL_INIT(espnow_link_init);
+
+int
+espnow_stream_read(uint8_t *buffer, size_t length)
+{
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+    if (!stream_receive_buffer)
+        return -ENODEV;
+    return xStreamBufferReceive(stream_receive_buffer, buffer, length, 0);
+#else
+    (void)buffer;
+    (void)length;
+    return -ENOTSUP;
+#endif
+}
+
+int
+espnow_stream_write(const uint8_t *buffer, size_t length)
+{
+#if CONFIG_KLIPPER_ESPNOW_STREAM
+    if (!stream_transmit_buffer)
+        return -ENODEV;
+    return xStreamBufferSend(stream_transmit_buffer, buffer, length,
+                             pdMS_TO_TICKS(50));
+#else
+    (void)buffer;
+    (void)length;
+    return -ENOTSUP;
+#endif
+}
 
 void
 command_query_espnow(uint32_t *args)

@@ -68,6 +68,8 @@ def main() -> int:
             "bentobox",
             "espnow-coordinator",
             "espnow-node",
+            "espnow-bridge",
+            "espnow-remote",
         ),
     )
     parser.add_argument(
@@ -145,7 +147,13 @@ def main() -> int:
         i2c_buses = dictionary.get("enumerations", {}).get("i2c_bus", {})
         if i2c_buses.get("i2c0") != 0:
             raise SystemExit("bentobox profile is missing hardware I2C bus i2c0")
-    if args.profile in ("espnow-coordinator", "espnow-node"):
+    espnow_profiles = (
+        "espnow-coordinator",
+        "espnow-node",
+        "espnow-bridge",
+        "espnow-remote",
+    )
+    if args.profile in espnow_profiles:
         if "query_espnow" not in commands:
             raise SystemExit(f"{args.profile} is missing query_espnow")
         status_response = (
@@ -154,7 +162,11 @@ def main() -> int:
         )
         if status_response not in responses:
             raise SystemExit(f"{args.profile} is missing espnow_status")
-        expected_role = 1 if args.profile == "espnow-coordinator" else 2
+        expected_role = (
+            1
+            if args.profile in ("espnow-coordinator", "espnow-bridge")
+            else 2
+        )
         if config.get("ESPNOW_ROLE") != expected_role:
             raise SystemExit(
                 f"{args.profile}: expected ESPNOW_ROLE={expected_role}, "
@@ -191,7 +203,7 @@ def main() -> int:
             "espnow_timeout_probe token=%u",
             "query_espnow_ping",
         }
-        if args.profile == "espnow-coordinator":
+        if args.profile in ("espnow-coordinator", "espnow-bridge"):
             missing_ping = sorted(ping_commands - commands)
             if missing_ping:
                 raise SystemExit(
@@ -204,6 +216,14 @@ def main() -> int:
         elif ping_commands & commands:
             raise SystemExit(
                 f"{args.profile} unexpectedly contains coordinator ping commands"
+            )
+        expected_stream = (
+            1 if args.profile in ("espnow-bridge", "espnow-remote") else 0
+        )
+        if config.get("ESPNOW_STREAM") != expected_stream:
+            raise SystemExit(
+                f"{args.profile}: expected ESPNOW_STREAM={expected_stream}, "
+                f"got {config.get('ESPNOW_STREAM')!r}"
             )
 
     print(

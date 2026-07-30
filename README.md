@@ -108,6 +108,8 @@ source ~/esp/esp-idf/export.sh
 ./build.sh panda
 ./build.sh espnow-coordinator esp32s3
 ./build.sh espnow-node esp32c3
+./build.sh espnow-bridge esp32s3
+./build.sh espnow-remote esp32c3
 ```
 
 Omitting the target keeps the existing ESP32-C3 default. Only the generic
@@ -128,12 +130,39 @@ Artifacts include:
 The dictionary is embedded in the MCU image and transferred during Klipper's
 identify handshake; it does not need to be copied to the host.
 
-### Experimental ESP-NOW link
+### Experimental ESP-NOW transport
 
 The `espnow-coordinator` and `espnow-node` profiles run framed discovery,
 heartbeats, bounded DATA retransmission, protocol acknowledgements, and an
 end-to-end payload echo alongside their normal USB Klipper consoles. They are a
-link-layer experiment only: ESP-NOW does not carry Klipper commands yet.
+link-layer diagnostic pair.
+
+The `espnow-bridge` and `espnow-remote` profiles use the same reliable link as
+a bidirectional byte stream. The S3 is a transparent USB coordinator; the C3
+runs the Klipper console and scheduler directly over ESP-NOW:
+
+```text
+Klipper host <-> S3 native USB <-> reliable ESP-NOW <-> C3 Klipper MCU
+```
+
+Build and flash both images, then point the normal MCU probe at the S3's USB
+device. The response dictionary and queries come from the C3; its USB device is
+used only for flashing.
+
+```sh
+./build.sh espnow-bridge esp32s3
+./build.sh espnow-remote esp32c3
+idf.py -B build-esp32s3-espnow-bridge -p /dev/cu.usbmodemS3 flash
+idf.py -B build-esp32c3-espnow-remote -p /dev/cu.usbmodemC3 flash
+python3 tools/probe_mcu.py /dev/cu.usbmodemS3
+```
+
+This first stream implementation uses one reliable DATA frame in flight per
+direction, sequence acknowledgements, duplicate suppression, a 100 ms ACK
+deadline, and three bounded retransmissions. It is intended for protocol
+bring-up, not motion or heater control.
+
+#### Link-layer diagnostic pair
 
 Build and flash the S3 coordinator and C3 node, leave both powered, then query
 them through their USB devices:
@@ -168,9 +197,13 @@ python3 -m esptool --chip esp32c3 --after no_reset \
     build-esp32c3-espnow-node/bootloader/bootloader.bin
 ```
 
-Run `espnow_probe.py` immediately afterward. Some native USB implementations
-reset when the first host session closes, so avoid a separate wired probe
-between the RAM boot and the combined ESP-NOW probe.
+For the stream profiles, substitute the corresponding bridge and remote build
+directories in the commands above, RAM-boot the C3 first and S3 second, and
+open only the S3 with `probe_mcu.py`.
+
+Run the probe immediately afterward. Some native USB implementations reset
+when the first host session closes, so avoid a separate wired probe between
+the RAM boot and the ESP-NOW probe.
 
 ## Flash and probe a development board
 

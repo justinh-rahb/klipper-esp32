@@ -49,6 +49,10 @@ if(CONFIG_KLIPPER_ESPNOW_LINK)
     list(APPEND SOURCES board/espnow_link.c)
 endif()
 
+if(CONFIG_KLIPPER_ESPNOW_USB_BRIDGE)
+    list(APPEND SOURCES board/espnow_bridge.c)
+endif()
+
 if(CONFIG_BENTOBOX_SUPERMINI_HARDWARE)
     list(APPEND SOURCES
         board/hard_pwm.c

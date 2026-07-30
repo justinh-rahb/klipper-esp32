@@ -14,7 +14,39 @@
 #define CONFIG_KLIPPER_UART_TX_BUFFER_SIZE 256
 #endif
 
-#if defined(CONFIG_KLIPPER_CONSOLE_UART)
+#if defined(CONFIG_KLIPPER_CONSOLE_ESPNOW)
+
+#include "espnow_link.h"
+
+static int
+espnow_transport_start(void *context)
+{
+    (void)context;
+    return espnow_link_start();
+}
+
+static int
+espnow_transport_read(void *context, uint8_t *buffer, size_t length)
+{
+    (void)context;
+    return espnow_stream_read(buffer, length);
+}
+
+static int
+espnow_transport_write(void *context, const uint8_t *buffer, size_t length)
+{
+    (void)context;
+    return espnow_stream_write(buffer, length);
+}
+
+static const struct klipper_transport configured_transport = {
+    .name = "esp-now",
+    .start = espnow_transport_start,
+    .read = espnow_transport_read,
+    .write = espnow_transport_write,
+};
+
+#elif defined(CONFIG_KLIPPER_CONSOLE_UART)
 
 #include "driver/uart.h"
 
